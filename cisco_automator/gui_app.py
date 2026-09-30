@@ -91,7 +91,11 @@ class CiscoGUI(tk.Tk):
 
         # disable UI by making buttons insensitive - simple approach: disable window
         for child in self.winfo_children():
-            child.configure(state=tk.DISABLED)
+            try:
+                child.configure(state=tk.DISABLED)
+            except tk.TclError:
+                # some widgets (Frame, Label) do not support 'state' option
+                pass
 
         def progress_cb(msg: str):
             # called from worker thread; marshal to main thread
@@ -106,7 +110,10 @@ class CiscoGUI(tk.Tk):
                 # re-enable UI
                 def reenable():
                     for child in self.winfo_children():
-                        child.configure(state=tk.NORMAL)
+                        try:
+                            child.configure(state=tk.NORMAL)
+                        except tk.TclError:
+                            pass
                 self.after(0, reenable)
 
         t = threading.Thread(target=worker, daemon=True)
