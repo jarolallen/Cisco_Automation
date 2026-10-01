@@ -273,6 +273,15 @@ class CiscoGUI(tk.Tk):
                         self.search_results.append(m)
                     if not matches:
                         messagebox.showinfo("No matches", "No interfaces found for the supplied targets.")
+                    else:
+                        # Automatically present a dialog so the user can select
+                        # found interfaces and apply actions. This makes the
+                        # workflow clearer than expecting the user to find the
+                        # small results list in the main window.
+                        try:
+                            self._open_results_dialog(matches)
+                        except Exception:
+                            pass
                 self.after(0, update_ui)
             finally:
                 def reenable():
@@ -285,6 +294,68 @@ class CiscoGUI(tk.Tk):
 
         t = threading.Thread(target=worker, daemon=True)
         t.start()
+
+    def _open_results_dialog(self, matches):
+        """Open a modal dialog listing matches with multi-select and action buttons.
+
+        matches: list of match dicts as returned by search.find_interfaces
+        """
+        dlg = tk.Toplevel(self)
+        dlg.title("Found Interfaces")
+        dlg.geometry("600x300")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        tk.Label(dlg, text="Select one or more interfaces and choose an action:").pack(anchor=tk.W, padx=6, pady=6)
+
+        lb = tk.Listbox(dlg, selectmode=tk.MULTIPLE)
+        lb.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+        for m in matches:
+            label = f"{m['device']} - {m['interface']} (target: {m['target']})"
+            lb.insert(tk.END, label)
+
+        def do_action(action):
+            sel = list(lb.curselection())
+            if not sel:
+                messagebox.showwarning("No selection", "Please select one or more interfaces to operate on.")
+                return
+
+            # Disable dialog while working
+            for w in (dlg,):
+                try:
+                    w.configure(state=tk.DISABLED)
+                except Exception:
+                    pass
+
+            def progress_cb(msg: str):
+                self.after(0, lambda: self._append(msg))
+
+            def worker_action():
+                try:
+                    for idx in sel:
+                        entry = matches[idx]
+                        dev = entry['device']
+                        iface = entry['interface']
+                        progress_cb(f"{action} on {dev} {iface}")
+                        out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='shutdown' if action == 'shutdown' else 'no shutdown', secret=self.enable_entry.get().strip() or None)
+                        progress_cb(out)
+                    self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
+                finally:
+                    try:
+                        dlg.grab_release()
+                        dlg.destroy()
+                    except Exception:
+                        pass
+
+            t = threading.Thread(target=worker_action, daemon=True)
+            t.start()
+
+        btn_frame = tk.Frame(dlg)
+        btn_frame.pack(fill=tk.X, padx=6, pady=6)
+        tk.Button(btn_frame, text="Shut Selected", command=lambda: do_action('shutdown')).pack(side=tk.LEFT, padx=4)
+        tk.Button(btn_frame, text="No Shut Selected", command=lambda: do_action('no shutdown')).pack(side=tk.LEFT, padx=4)
+        tk.Button(btn_frame, text="Close", command=lambda: (dlg.grab_release(), dlg.destroy())).pack(side=tk.RIGHT, padx=4)
 
     def _set_selected_interfaces(self, action: str):
         # action is 'shutdown' or 'no shutdown'

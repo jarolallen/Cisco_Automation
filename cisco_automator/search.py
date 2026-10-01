@@ -75,22 +75,34 @@ def _extract_interface_from_line(line: str) -> str:
     tokens = line.split()
     for t in reversed(tokens):
         if '/' in t and any(ch.isdigit() for ch in t):
-            return t
+            return t.strip()
+        # VLAN interfaces in some outputs are shown as Vl<id> (e.g. Vl110)
+        m_vlan = re.match(r'^(Vl|Vlan)(\d+)', t, re.IGNORECASE)
+        if m_vlan:
+            # Normalize to the full 'Vlan<id>' spelling used in IOS config
+            return f"Vlan{m_vlan.group(2)}"
         if re.match(r'^(GigabitEthernet|FastEthernet|TenGigabitEthernet|Ethernet|Gig|Fa|Te|Gi)\w*', t):
-            return t
+            return t.strip()
     return ''
 
 
 def _parse_mac_table(output: str, target_mac: str) -> List[str]:
     # Scan mac address-table output line-by-line and collect interface tokens
-    # for lines that include the target MAC. We perform a case-insensitive
-    # match on the MAC text to be robust to formatting differences.
+    # for lines that include the target MAC. Instead of doing a substring
+    # comparison (which fails when the device uses a different MAC
+    # formatting like colons vs dots), extract any MACs present on the line
+    # using the MAC_RE regex and normalize both the extracted MAC and the
+    # target MAC before comparing.
     interfaces = []
+    target_norm = _normalize_mac(target_mac)
     for line in output.splitlines():
-        if target_mac.lower() in line.lower():
-            iface = _extract_interface_from_line(line)
-            if iface:
-                interfaces.append(iface)
+        for m in MAC_RE.finditer(line):
+            mac_in_line = _normalize_mac(m.group(0))
+            if mac_in_line.lower() == target_norm.lower():
+                iface = _extract_interface_from_line(line)
+                if iface:
+                    interfaces.append(iface)
+                break
     return interfaces
 
 
@@ -159,18 +171,56 @@ def find_interfaces(devices: List[str], username: str, password: str, targets: L
                             # No interface in ARP line: query the MAC address-table
                             mac_norm = mac
                             out2 = core.run_command_on_device(dev, username, password, f"show mac address-table address {mac_norm}", device_type=device_type, secret=secret)
+                            # Some IOS variants don't accept the 'address' argument
+                            # or format MACs differently; if no useful output is
+                            # returned try a pipe/include form as a fallback.
+                            if (not out2 or out2.startswith('ERROR')):
+                                out2 = core.run_command_on_device(dev, username, password, f"show mac address-table | include {mac_norm}", device_type=device_type, secret=secret)
                             if out2 and not out2.startswith('ERROR'):
                                 ifaces = _parse_mac_table(out2, mac_norm)
                                 for ifc in ifaces:
                                     matches.append({'device': dev, 'target': t['value'], 'found_mac': mac_norm, 'interface': ifc, 'via': 'ip->mac-table', 'raw_output': out2})
+                                    if progress_callback:
+                                        try:
+                                            progress_callback(f"Found {ifc} on {dev} for target {t['value']}")
+                                        except Exception:
+                                            pass
 
             # If the target is a MAC (or unknown), search the MAC table directly.
             if t['type'] == 'mac' or t['type'] == 'unknown':
                 mac = t['value']
                 out = core.run_command_on_device(dev, username, password, f"show mac address-table address {mac}", device_type=device_type, secret=secret)
+                if (not out or out.startswith('ERROR')):
+                    out = core.run_command_on_device(dev, username, password, f"show mac address-table | include {mac}", device_type=device_type, secret=secret)
                 if out and not out.startswith('ERROR'):
+                    # Provide some raw output to the caller for debugging so
+                    # users can see why parsing may have failed for a known
+                    # MAC. Limit size to avoid overwhelming the UI.
+                    if progress_callback:
+                        try:
+                            progress_callback(f"mac-table output from {dev}:\n" + out[:4000])
+                        except Exception:
+                            pass
+
                     ifaces = _parse_mac_table(out, mac)
+                    # If parsing returned nothing, try a broader query and
+                    # include the full table as a last-resort fallback.
+                    if not ifaces:
+                        out_full = core.run_command_on_device(dev, username, password, "show mac address-table", device_type=device_type, secret=secret)
+                        if out_full and not out_full.startswith('ERROR'):
+                            if progress_callback:
+                                try:
+                                    progress_callback(f"mac-table full output from {dev}:\n" + out_full[:4000])
+                                except Exception:
+                                    pass
+                            ifaces = _parse_mac_table(out_full, mac)
+
                     for ifc in ifaces:
                         matches.append({'device': dev, 'target': t['value'], 'found_mac': mac, 'interface': ifc, 'via': 'mac', 'raw_output': out})
+                        if progress_callback:
+                            try:
+                                progress_callback(f"Found {ifc} on {dev} for target {t['value']}")
+                            except Exception:
+                                pass
 
     return matches
