@@ -1,8 +1,20 @@
 """
-Tkinter GUI for the Cisco automator.
+Tkinter GUI for the Cisco Automator.
 
-This GUI is launched from the run_gui.py script which prompts for username/password
-using getpass and then instantiates CiscoGUI with those credentials.
+This module implements a lightweight Tk-based user interface that allows a
+user to run common read-only commands (show version, show ip interface brief,
+show inventory) across a set of Cisco devices and to perform targeted
+interface operations discovered by searching for IP/MAC addresses.
+
+Design principles:
+- Keep the UI responsive: long-running network operations are executed in
+  worker threads and results are marshalled back to the main thread using
+  `after(0, ...)` callbacks.
+- Keep credential handling out of persistent storage: the launcher prompts
+  for username/password/enable secret and the GUI merely holds these in
+  memory for the session.
+- Expose progress messages to the user via a scrolled text widget; also
+  write command outputs to individual files under the outputs/ directory.
 """
 import threading
 import tkinter as tk
@@ -10,6 +22,8 @@ from tkinter import filedialog, scrolledtext, messagebox
 from typing import List
 
 from . import core
+from . import search
+from . import interface_actions
 
 
 class CiscoGUI(tk.Tk):
@@ -23,10 +37,15 @@ class CiscoGUI(tk.Tk):
         self.enable_secret = enable_secret
 
         self.device_file = None
+        self.target_file = None
+        self.search_results = []
 
+        # Construct UI elements
         self._build()
 
     def _build(self):
+        # Top-level input frame contains device list selection and enable
+        # secret entry as well as target inputs for the interface search.
         frame = tk.Frame(self)
         frame.pack(fill=tk.X, padx=6, pady=6)
 
@@ -40,15 +59,30 @@ class CiscoGUI(tk.Tk):
         if self.enable_secret:
             self.enable_entry.insert(0, self.enable_secret)
 
+        # Button to choose a text file containing device IPs (one per line).
         btn_file = tk.Button(frame, text="Choose IP list file...", command=self._choose_file)
         btn_file.grid(row=0, column=2, padx=4)
 
         self.lbl_file = tk.Label(frame, text="No file selected")
         self.lbl_file.grid(row=2, column=0, columnspan=3, sticky=tk.W)
 
+        # Target selection (IP or MAC)
+        tk.Label(frame, text="Target IP/MAC:").grid(row=3, column=0, sticky=tk.W)
+        self.target_entry = tk.Entry(frame)
+        self.target_entry.grid(row=3, column=1, sticky=tk.EW)
+
+        # Button to choose a file containing targets (IP or MAC addresses).
+        btn_target_file = tk.Button(frame, text="Choose target file...", command=self._choose_target_file)
+        btn_target_file.grid(row=3, column=2, padx=4)
+
+        self.lbl_target_file = tk.Label(frame, text="No target file selected")
+        self.lbl_target_file.grid(row=4, column=0, columnspan=3, sticky=tk.W)
+
         btn_frame = tk.Frame(self)
         btn_frame.pack(fill=tk.X, padx=6, pady=6)
 
+        # Read-only show commands that will be executed on the selected
+        # devices and whose outputs are saved to outputs/ files.
         btn_show_ver = tk.Button(btn_frame, text="Show Version", command=lambda: self._run_command("show version"))
         btn_show_ver.pack(side=tk.LEFT, padx=4)
 
@@ -58,14 +92,46 @@ class CiscoGUI(tk.Tk):
         btn_inv = tk.Button(btn_frame, text="Show Inventory", command=lambda: self._run_command("show inventory"))
         btn_inv.pack(side=tk.LEFT, padx=4)
 
+        # Initiate a cross-device search for the target IP/MAC addresses.
+        # Results are displayed in the listbox below for user selection.
+        btn_find = tk.Button(btn_frame, text="Find Interfaces", command=self._find_interfaces)
+        btn_find.pack(side=tk.LEFT, padx=4)
+
         self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+        # Results listbox: displays "device - interface (target)" strings and
+        # allows multiple selection for bulk interface operations.
+        res_frame = tk.Frame(self)
+        res_frame.pack(fill=tk.BOTH, expand=False, padx=6, pady=6)
+        tk.Label(res_frame, text="Found Interfaces (select multiple):").pack(anchor=tk.W)
+        self.results_listbox = tk.Listbox(res_frame, selectmode=tk.MULTIPLE, height=6)
+        self.results_listbox.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
+        self.results_scroll = tk.Scrollbar(res_frame, orient=tk.VERTICAL, command=self.results_listbox.yview)
+        self.results_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.results_listbox.config(yscrollcommand=self.results_scroll.set)
+
+        # Action buttons that operate on the selected listbox entries. These
+        # perform configuration changes (shutdown / no shutdown) and thus
+        # require caution from the user.
+        action_frame = tk.Frame(self)
+        action_frame.pack(fill=tk.X, padx=6, pady=6)
+        btn_shut = tk.Button(action_frame, text="Shut Selected", command=lambda: self._set_selected_interfaces('shutdown'))
+        btn_shut.pack(side=tk.LEFT, padx=4)
+        btn_noshut = tk.Button(action_frame, text="No Shut Selected", command=lambda: self._set_selected_interfaces('no shutdown'))
+        btn_noshut.pack(side=tk.LEFT, padx=4)
 
     def _choose_file(self):
         fp = filedialog.askopenfilename(title="Select IP list file", filetypes=[("Text files", "*.txt"), ("All files", "*")])
         if fp:
             self.device_file = fp
             self.lbl_file.config(text=fp)
+
+    def _choose_target_file(self):
+        fp = filedialog.askopenfilename(title="Select target list file", filetypes=[("Text files", "*.txt"), ("All files", "*")])
+        if fp:
+            self.target_file = fp
+            self.lbl_target_file.config(text=fp)
 
     def _get_device_list(self) -> List[str]:
         if self.device_file:
@@ -89,7 +155,9 @@ class CiscoGUI(tk.Tk):
         if not ips:
             return
 
-        # disable UI by making buttons insensitive - simple approach: disable window
+        # Disable UI while the worker thread runs to prevent conflicting
+        # operations. We attempt to set the 'state' property on children but
+        # guard against widgets that do not support it.
         for child in self.winfo_children():
             try:
                 child.configure(state=tk.DISABLED)
@@ -108,6 +176,144 @@ class CiscoGUI(tk.Tk):
                 self.after(0, lambda: messagebox.showinfo("Done", f"Completed command: {command}"))
             finally:
                 # re-enable UI
+                def reenable():
+                    for child in self.winfo_children():
+                        try:
+                            child.configure(state=tk.NORMAL)
+                        except tk.TclError:
+                            pass
+                self.after(0, reenable)
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+    def _set_selected_interfaces(self, action: str):
+        # action is 'shutdown' or 'no shutdown'
+        sel = list(self.results_listbox.curselection())
+        if not sel:
+            messagebox.showwarning("No selection", "Please select one or more interfaces in the results list.")
+            return
+
+        # disable UI while searching
+        for child in self.winfo_children():
+            try:
+                child.configure(state=tk.DISABLED)
+            except tk.TclError:
+                pass
+
+        def progress_cb(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            try:
+                for idx in sel:
+                    entry = self.search_results[idx]
+                    dev = entry['device']
+                    iface = entry['interface']
+                    progress_cb(f"{action} on {dev} {iface}")
+                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='shutdown' if action == 'shutdown' else 'no shutdown', secret=self.enable_entry.get().strip() or None)
+                    progress_cb(out)
+                self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
+            finally:
+                def reenable():
+                    for child in self.winfo_children():
+                        try:
+                            child.configure(state=tk.NORMAL)
+                        except tk.TclError:
+                            pass
+                self.after(0, reenable)
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+    def _read_targets(self) -> List[str]:
+        if self.target_file:
+            try:
+                return core.read_device_file(self.target_file)
+            except Exception as exc:
+                messagebox.showerror("Error", f"Failed to read target file: {exc}")
+                return []
+        t = self.target_entry.get().strip()
+        if t:
+            # allow comma-separated
+            parts = [p.strip() for p in t.split(',') if p.strip()]
+            return parts
+        messagebox.showwarning("No targets", "Please enter a single target IP/MAC or choose a target list file")
+        return []
+
+    def _find_interfaces(self):
+        ips = self._get_device_list()
+        if not ips:
+            return
+        targets = self._read_targets()
+        if not targets:
+            return
+
+        # disable UI while applying the action to the selected interfaces
+        for child in self.winfo_children():
+            try:
+                child.configure(state=tk.DISABLED)
+            except tk.TclError:
+                pass
+
+        self.results_listbox.delete(0, tk.END)
+        self.search_results = []
+
+        def progress_cb(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            try:
+                matches = search.find_interfaces(ips, self.username, self.password, targets, secret=self.enable_entry.get().strip() or None, progress_callback=progress_cb)
+                # update listbox
+                def update_ui():
+                    for m in matches:
+                        label = f"{m['device']} - {m['interface']} (target: {m['target']})"
+                        self.results_listbox.insert(tk.END, label)
+                        self.search_results.append(m)
+                    if not matches:
+                        messagebox.showinfo("No matches", "No interfaces found for the supplied targets.")
+                self.after(0, update_ui)
+            finally:
+                def reenable():
+                    for child in self.winfo_children():
+                        try:
+                            child.configure(state=tk.NORMAL)
+                        except tk.TclError:
+                            pass
+                self.after(0, reenable)
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+    def _set_selected_interfaces(self, action: str):
+        # action is 'shutdown' or 'no shutdown'
+        sel = list(self.results_listbox.curselection())
+        if not sel:
+            messagebox.showwarning("No selection", "Please select one or more interfaces in the results list.")
+            return
+
+        # disable UI
+        for child in self.winfo_children():
+            try:
+                child.configure(state=tk.DISABLED)
+            except tk.TclError:
+                pass
+
+        def progress_cb(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            try:
+                for idx in sel:
+                    entry = self.search_results[idx]
+                    dev = entry['device']
+                    iface = entry['interface']
+                    progress_cb(f"{action} on {dev} {iface}")
+                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='shutdown' if action == 'shutdown' else 'no shutdown', secret=self.enable_entry.get().strip() or None)
+                    progress_cb(out)
+                self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
+            finally:
                 def reenable():
                     for child in self.winfo_children():
                         try:
