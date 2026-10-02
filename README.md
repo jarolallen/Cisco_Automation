@@ -53,8 +53,3 @@ Extending
 ---------
 - The project is structured with a small package (cisco_automator) so you can add features by adding modules and extending the GUI.
 
-Troubleshooting
----------------
-- If the MAC/IP search misses entries, paste a sample of the device's "show mac address-table" output to help adapt the parser.
-- Ensure devices are reachable and accept SSH, and that credentials have sufficient privileges for the requested commands.
-
