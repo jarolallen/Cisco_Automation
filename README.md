@@ -39,7 +39,7 @@ Usage (GUI)
 - Enter a single device IP or click "Choose IP list file..." to load multiple devices.
 - To run read-only commands across devices, click one of the show buttons.
 - To find the interface for a MAC or IP, enter the target or choose a target file and click "Find Interfaces".
-- A results dialog will show found interfaces. Select one or more and click "Shut Selected" or "No Shut Selected" to apply changes.
+- A results dialog will show found interfaces. Select one or more and click "Restart Selected" to restart each interface by shutting it down, waiting 15 seconds, then enabling it. The standalone shutdown action is not offered.
 
 Output files
 ------------
