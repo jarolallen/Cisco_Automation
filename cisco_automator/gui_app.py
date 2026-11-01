@@ -148,6 +148,7 @@ class CiscoGUI(tk.Tk):
         return []
 
     def _append(self, text: str):
+        self.progress.configure(state=tk.NORMAL)  # the box may be disabled while a command runs
         self.progress.insert(tk.END, text + "\n")
         self.progress.see(tk.END)
 
