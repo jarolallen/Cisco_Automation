@@ -116,10 +116,8 @@ class CiscoGUI(tk.Tk):
         # require caution from the user.
         action_frame = tk.Frame(self)
         action_frame.pack(fill=tk.X, padx=6, pady=6)
-        btn_shut = tk.Button(action_frame, text="Shut Selected", command=lambda: self._set_selected_interfaces('shutdown'))
-        btn_shut.pack(side=tk.LEFT, padx=4)
-        btn_noshut = tk.Button(action_frame, text="No Shut Selected", command=lambda: self._set_selected_interfaces('no shutdown'))
-        btn_noshut.pack(side=tk.LEFT, padx=4)
+        btn_restart = tk.Button(action_frame, text="Restart Selected", command=lambda: self._set_selected_interfaces('restart'))
+        btn_restart.pack(side=tk.LEFT, padx=4)
 
     def _choose_file(self):
         fp = filedialog.askopenfilename(title="Select IP list file", filetypes=[("Text files", "*.txt"), ("All files", "*")])
@@ -211,7 +209,7 @@ class CiscoGUI(tk.Tk):
                     dev = entry['device']
                     iface = entry['interface']
                     progress_cb(f"{action} on {dev} {iface}")
-                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='shutdown' if action == 'shutdown' else 'no shutdown', secret=self.enable_entry.get().strip() or None)
+                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
                     progress_cb(out)
                 self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
             finally:
@@ -338,7 +336,7 @@ class CiscoGUI(tk.Tk):
                         dev = entry['device']
                         iface = entry['interface']
                         progress_cb(f"{action} on {dev} {iface}")
-                        out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='shutdown' if action == 'shutdown' else 'no shutdown', secret=self.enable_entry.get().strip() or None)
+                        out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
                         progress_cb(out)
                     self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
                 finally:
@@ -353,12 +351,11 @@ class CiscoGUI(tk.Tk):
 
         btn_frame = tk.Frame(dlg)
         btn_frame.pack(fill=tk.X, padx=6, pady=6)
-        tk.Button(btn_frame, text="Shut Selected", command=lambda: do_action('shutdown')).pack(side=tk.LEFT, padx=4)
-        tk.Button(btn_frame, text="No Shut Selected", command=lambda: do_action('no shutdown')).pack(side=tk.LEFT, padx=4)
+        tk.Button(btn_frame, text="Restart Selected", command=lambda: do_action('restart')).pack(side=tk.LEFT, padx=4)
         tk.Button(btn_frame, text="Close", command=lambda: (dlg.grab_release(), dlg.destroy())).pack(side=tk.RIGHT, padx=4)
 
     def _set_selected_interfaces(self, action: str):
-        # action is 'shutdown' or 'no shutdown'
+        # action is 'restart'
         sel = list(self.results_listbox.curselection())
         if not sel:
             messagebox.showwarning("No selection", "Please select one or more interfaces in the results list.")
@@ -381,7 +378,7 @@ class CiscoGUI(tk.Tk):
                     dev = entry['device']
                     iface = entry['interface']
                     progress_cb(f"{action} on {dev} {iface}")
-                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='shutdown' if action == 'shutdown' else 'no shutdown', secret=self.enable_entry.get().strip() or None)
+                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
                     progress_cb(out)
                 self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
             finally:

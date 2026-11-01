@@ -13,6 +13,7 @@ ensure you have appropriate permissions and backups before applying bulk
 changes.
 """
 
+import time
 from typing import Optional
 
 try:
@@ -33,7 +34,9 @@ def set_interface_state(device_ip: str, username: str, password: str, interface:
     - device_ip: IP or hostname of the target device
     - username/password: login credentials
     - interface: string name of the interface (e.g. "GigabitEthernet1/0/1")
-    - action: 'shutdown' or 'no shutdown' (defaults to 'shutdown')
+    - action: 'shutdown' or 'no shutdown' (defaults to 'shutdown'). The
+      'no shutdown' action first shuts down the interface, waits 15 seconds,
+      then enables it again.
     - device_type: netmiko device_type
     - secret: optional enable secret to elevate privileges
 
@@ -68,13 +71,14 @@ def set_interface_state(device_ip: str, username: str, password: str, interface:
 
         # Prepare a short configuration sequence and send it with
         # send_config_set so the device enters config mode automatically.
-        cmds = [f"interface {interface}"]
         if action == 'shutdown':
-            cmds.append('shutdown')
+            output = conn.send_config_set([f"interface {interface}", 'shutdown'])
         else:
-            cmds.append('no shutdown')
+            shutdown_output = conn.send_config_set([f"interface {interface}", 'shutdown'])
+            time.sleep(15)
+            enable_output = conn.send_config_set([f"interface {interface}", 'no shutdown'])
+            output = f"{shutdown_output}\n{enable_output}"
 
-        output = conn.send_config_set(cmds)
         conn.disconnect()
         return output
     except Exception as exc:
