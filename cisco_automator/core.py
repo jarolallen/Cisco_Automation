@@ -21,6 +21,7 @@ Design notes:
 import os
 import time
 import logging
+import re
 from typing import List
 
 try:
@@ -148,3 +149,59 @@ def run_commands_on_devices(ips: List[str], username: str, password: str, comman
                 LOG.exception("Failed writing output for %s %s", ip, cmd)
                 if progress_callback:
                     progress_callback(f"ERROR writing {filename}: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Show Power Inline feature
+# ---------------------------------------------------------------------------
+
+_POWER_LINE = re.compile(
+    r"^(?P<interface>[A-Za-z]+\d\S*)\s+"
+    r"(?P<admin>\S+)\s+"
+    r"(?P<oper>\S+)\s+"
+    r"(?P<power>\d+(?:\.\d+)?)\s+"
+    r"(?P<device>.+?)\s+"
+    r"(?P<poe_class>\S+)\s+"
+    r"(?P<max>\d+(?:\.\d+)?)\s*$"
+)
+
+
+def parse_power_inline(output: str) -> List[dict]:
+    """Parse port rows from Cisco's "show power inline" output."""
+    ports = []
+    for line in output.splitlines():
+        match = _POWER_LINE.match(line.strip())
+        if match:
+            port = match.groupdict()
+            port["power"] = float(port["power"])
+            port["max"] = float(port["max"])
+            ports.append(port)
+    return ports
+
+
+def summarize_power_inline(ports: List[dict]) -> dict:
+    """Summarize powered ports, problem ports, and PoE consumption."""
+    powered = [port for port in ports if port["oper"].lower() == "on"]
+    problems = [port for port in ports if port["oper"].lower() in ("faulty", "power-deny", "err-disable")]
+    return {
+        "total_ports": len(ports),
+        "powered_ports": len(powered),
+        "problem_ports": [port["interface"] for port in problems],
+        "total_watts": round(sum(port["power"] for port in ports), 1),
+        "devices": sorted({port["device"] for port in powered}),
+    }
+
+
+def save_output(ip: str, command: str, output: str, output_dir: str = "outputs") -> str:
+    """Save command output to a host- and command-specific text file."""
+    os.makedirs(output_dir, exist_ok=True)
+    filename = os.path.join(output_dir, f"{ip}_{_sanitize_cmd_name(command)}.txt")
+    with open(filename, "w", encoding="utf-8") as fh:
+        fh.write(f"# Host: {ip}\n# Command: {command}\n# Time: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+        fh.write(output)
+    return filename
+
+
+def powered_ports(ports: List[dict]) -> List[dict]:
+    """Return ports whose operational PoE state is on."""
+    return [port for port in ports if port["oper"].lower() == "on"]

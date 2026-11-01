@@ -97,6 +97,9 @@ class CiscoGUI(tk.Tk):
         btn_find = tk.Button(btn_frame, text="Find Interfaces", command=self._find_interfaces)
         btn_find.pack(side=tk.LEFT, padx=4)
 
+        btn_poe = tk.Button(btn_frame, text="Show Power Inline", command=self._run_power_inline)
+        btn_poe.pack(side=tk.LEFT, padx=4)
+
         self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
@@ -184,6 +187,41 @@ class CiscoGUI(tk.Tk):
 
         t = threading.Thread(target=worker, daemon=True)
         t.start()
+
+    def _run_power_inline(self):
+        """Run show power inline on each device and display PoE port details."""
+        ips = self._get_device_list()
+        if not ips:
+            return
+        enable_secret = self.enable_entry.get().strip() or None
+
+        def log(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            for ip in ips:
+                log(f"{ip} - running: show power inline")
+                output = core.run_command_on_device(ip, self.username, self.password, "show power inline", secret=enable_secret)
+                filename = core.save_output(ip, "show power inline", output)
+                log(f"Wrote {filename}")
+
+                if output.startswith("ERROR"):
+                    log(output.splitlines()[0])
+                    continue
+
+                log(output)
+                ports = core.parse_power_inline(output)
+                powered = core.powered_ports(ports)
+                log(f"--- Ports with PoE devices on {ip}: {len(powered)} ---")
+                for port in powered:
+                    log(f"{port['interface']:<12}{port['device']:<22}{port['power']} W")
+                problems = core.summarize_power_inline(ports)["problem_ports"]
+                if problems:
+                    log(f"Problem ports: {', '.join(problems)}")
+                log("")
+            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show power inline"))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _set_selected_interfaces(self, action: str):
         # action is 'shutdown' or 'no shutdown'
