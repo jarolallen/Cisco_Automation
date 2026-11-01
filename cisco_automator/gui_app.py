@@ -58,6 +58,9 @@ class CiscoGUI(tk.Tk):
         btn_inv = tk.Button(btn_frame, text="Show Inventory", command=lambda: self._run_command("show inventory"))
         btn_inv.pack(side=tk.LEFT, padx=4)
 
+        btn_poe = tk.Button(btn_frame, text="Show Power Inline", command=self._run_power_inline)
+        btn_poe.pack(side=tk.LEFT, padx=4)
+
         self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
@@ -81,6 +84,7 @@ class CiscoGUI(tk.Tk):
         return []
 
     def _append(self, text: str):
+        self.progress.configure(state=tk.NORMAL)  # the box may be disabled while a command runs
         self.progress.insert(tk.END, text + "\n")
         self.progress.see(tk.END)
 
@@ -118,3 +122,39 @@ class CiscoGUI(tk.Tk):
 
         t = threading.Thread(target=worker, daemon=True)
         t.start()
+
+    def _run_power_inline(self):
+        """Run "show power inline" on each device, save it, and show the output plus the ports with PoE devices."""
+        ips = self._get_device_list()
+        if not ips:
+            return
+        enable_secret = self.enable_entry.get().strip() or None
+
+        def log(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            for ip in ips:
+                log(f"{ip} - running: show power inline")
+                output = core.run_command_on_device(ip, self.username, self.password, "show power inline", secret=enable_secret)
+                filename = core.save_output(ip, "show power inline", output)
+                log(f"Wrote {filename}")
+
+                if output.startswith("ERROR"):
+                    log(output.splitlines()[0])
+                    continue
+
+                log(output)
+
+                ports = core.parse_power_inline(output)
+                powered = core.powered_ports(ports)
+                log(f"--- Ports with PoE devices on {ip}: {len(powered)} ---")
+                for p in powered:
+                    log(f"{p['interface']:<12}{p['device']:<22}{p['power']} W")
+                problems = core.summarize_power_inline(ports)["problem_ports"]
+                if problems:
+                    log(f"Problem ports: {', '.join(problems)}")
+                log("")
+            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show power inline"))
+
+        threading.Thread(target=worker, daemon=True).start()

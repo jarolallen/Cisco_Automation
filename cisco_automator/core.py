@@ -6,6 +6,7 @@ Provides helpers to read device lists and run commands, saving outputs to files.
 import os
 import time
 import logging
+import re
 from typing import List
 
 try:
@@ -102,3 +103,66 @@ def run_commands_on_devices(ips: List[str], username: str, password: str, comman
                 LOG.exception("Failed writing output for %s %s", ip, cmd)
                 if progress_callback:
                     progress_callback(f"ERROR writing {filename}: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Show Power Inline feature
+# ---------------------------------------------------------------------------
+
+# Matches one port line of "show power inline", for example:
+# Gi1/0/1   auto   on         30.0    C9130AXI-B          4     60.0
+# Device names can contain spaces (e.g. "Ieee PD"), so that part is matched loosely.
+_POWER_LINE = re.compile(
+    r"^(?P<interface>[A-Za-z]+\d\S*)\s+"
+    r"(?P<admin>\S+)\s+"
+    r"(?P<oper>\S+)\s+"
+    r"(?P<power>\d+(?:\.\d+)?)\s+"
+    r"(?P<device>.+?)\s+"
+    r"(?P<poe_class>\S+)\s+"
+    r"(?P<max>\d+(?:\.\d+)?)\s*$"
+)
+
+
+def parse_power_inline(output: str) -> List[dict]:
+    """Turn the text of "show power inline" into a list of dictionaries, one per port.
+
+    Lines that are not port lines (headers, dashes, the module summary) are skipped.
+    """
+    ports = []
+    for line in output.splitlines():
+        match = _POWER_LINE.match(line.strip())
+        if match:
+            port = match.groupdict()
+            port["power"] = float(port["power"])
+            port["max"] = float(port["max"])
+            ports.append(port)
+    return ports
+
+
+def summarize_power_inline(ports: List[dict]) -> dict:
+    """Count the ports and add up the power from parse_power_inline() results."""
+    powered = [p for p in ports if p["oper"].lower() == "on"]
+    problems = [p for p in ports if p["oper"].lower() in ("faulty", "power-deny", "err-disable")]
+    return {
+        "total_ports": len(ports),
+        "powered_ports": len(powered),
+        "problem_ports": [p["interface"] for p in problems],
+        "total_watts": round(sum(p["power"] for p in ports), 1),
+        "devices": sorted({p["device"] for p in powered}),
+    }
+
+
+def save_output(ip: str, command: str, output: str, output_dir: str = "outputs") -> str:
+    """Save command output to outputs/<ip>_<command>.txt and return the file path."""
+    os.makedirs(output_dir, exist_ok=True)
+    filename = os.path.join(output_dir, f"{ip}_{_sanitize_cmd_name(command)}.txt")
+    with open(filename, "w", encoding="utf-8") as fh:
+        fh.write(f"# Host: {ip}\n# Command: {command}\n# Time: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+        fh.write(output)
+    return filename
+
+
+
+def powered_ports(ports: List[dict]) -> List[dict]:
+    """Return only the ports that are supplying power (Oper = on), i.e. something is plugged in and drawing PoE."""
+    return [p for p in ports if p["oper"].lower() == "on"]
