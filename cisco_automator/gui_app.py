@@ -24,6 +24,7 @@ from typing import List
 from . import core
 from . import search
 from . import interface_actions
+from . import mac_table
 
 
 class CiscoGUI(tk.Tk):
@@ -99,6 +100,8 @@ class CiscoGUI(tk.Tk):
 
         btn_poe = tk.Button(btn_frame, text="Show Power Inline", command=self._run_power_inline)
         btn_poe.pack(side=tk.LEFT, padx=4)
+        btn_mac = tk.Button(btn_frame, text="Show MAC Table", command=self._run_mac_table)
+        btn_mac.pack(side=tk.LEFT, padx=4)
 
         self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
@@ -431,3 +434,45 @@ class CiscoGUI(tk.Tk):
 
         t = threading.Thread(target=worker, daemon=True)
         t.start()
+    def _run_mac_table(self):
+        """Run "show mac address-table" on each device, save it, and show the output organized by interface."""
+        ips = self._get_device_list()
+        if not ips:
+            return
+        enable_secret = self.enable_entry.get().strip() or None
+
+        def log(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            for ip in ips:
+                log(f"{ip} - running: show mac address-table")
+                output = core.run_command_on_device(ip, self.username, self.password, "show mac address-table", secret=enable_secret)
+                filename = core.save_output(ip, "show mac address-table", output)
+                log(f"Wrote {filename}")
+
+                if output.startswith("ERROR"):
+                    log(output.splitlines()[0])
+                    continue
+
+                log(output)
+
+                entries = mac_table.parse_mac_table(output)
+                summary = mac_table.summarize_mac_table(entries)
+                log(f"--- MAC summary for {ip} ---")
+                log(f"Total MAC addresses: {summary['total_macs']}")
+                vlans = "   ".join(f"VLAN {vlan}: {count}" for vlan, count in summary["per_vlan"].items())
+                log(f"By VLAN:  {vlans or 'none'}")
+                log("By interface:")
+                log(f"{'Port':<12}{'VLAN':<7}{'MAC Address':<17}Type")
+                for port, port_entries in mac_table.group_by_port(entries).items():
+                    for i, entry in enumerate(port_entries):
+                        name = port if i == 0 else ""
+                        log(f"{name:<12}{entry['vlan']:<7}{entry['mac']:<17}{entry['type']}")
+                if summary["multi_mac_ports"]:
+                    multi = ", ".join(f"{port} ({count})" for port, count in summary["multi_mac_ports"].items())
+                    log(f"Ports with more than 1 MAC: {multi}")
+                log("")
+            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show mac address-table"))
+
+        threading.Thread(target=worker, daemon=True).start()
