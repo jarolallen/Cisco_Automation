@@ -25,6 +25,7 @@ from . import core
 from . import search
 from . import interface_actions
 from . import mac_table
+from . import interface_range_gui
 
 
 class CiscoGUI(tk.Tk):
@@ -103,7 +104,19 @@ class CiscoGUI(tk.Tk):
         btn_mac = tk.Button(btn_frame, text="Show MAC Table", command=self._run_mac_table)
         btn_mac.pack(side=tk.LEFT, padx=4)
 
+        # Interface Range Filtering
+        range_frame = tk.Frame(self)
+        range_frame.pack(fill=tk.X, padx=6, pady=2)
+
+        btn_range = tk.Button(
+            range_frame,
+            text="Generate Interface Ranges",
+            command=lambda: interface_range_gui.open_interface_range_dialog(self)
+        )
+        btn_range.pack(side=tk.LEFT, padx=4)
+
         self.progress = scrolledtext.ScrolledText(self, height=20)
+
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
         # Results listbox: displays "device - interface (target)" strings and
