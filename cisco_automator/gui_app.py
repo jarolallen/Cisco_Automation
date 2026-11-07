@@ -26,6 +26,7 @@ from . import search
 from . import interface_actions
 from . import mac_table
 from . import interface_range_gui
+from . import cable_diagnostics
 
 
 class CiscoGUI(tk.Tk):
@@ -135,8 +136,16 @@ class CiscoGUI(tk.Tk):
         )
         btn_cdp.pack(side=tk.LEFT, padx=4)
 
-        self.progress = scrolledtext.ScrolledText(self, height=20)
+        # Cable Diagnostics: type an interface and run a TDR cable test on it
+        cable_frame = tk.Frame(self)
+        cable_frame.pack(fill=tk.X, padx=6, pady=2)
+        tk.Label(cable_frame, text="Interface:").pack(side=tk.LEFT, padx=4)
+        self.cable_entry = tk.Entry(cable_frame, width=15)
+        self.cable_entry.pack(side=tk.LEFT, padx=4)
+        btn_cable = tk.Button(cable_frame, text="Cable Diagnostics", command=self._run_cable_diag)
+        btn_cable.pack(side=tk.LEFT, padx=4)
 
+        self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
         # Results listbox: displays "device - interface (target)" strings and
@@ -507,5 +516,51 @@ class CiscoGUI(tk.Tk):
                     log(f"Ports with more than 1 MAC: {multi}")
                 log("")
             self.after(0, lambda: messagebox.showinfo("Done", "Completed: show mac address-table"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+    def _run_cable_diag(self):
+        """Run a TDR cable test on one interface and show which pairs are good or bad."""
+        ips = self._get_device_list()
+        if not ips:
+            return
+        interface = self.cable_entry.get().strip()
+        if not cable_diagnostics.is_valid_interface(interface):
+            messagebox.showwarning("Interface", "Please enter a valid interface, for example Gi1/0/1")
+            return
+        enable_secret = self.enable_entry.get().strip() or None
+
+        def log(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            for ip in ips:
+                log(f"{ip} - running cable test on {interface} (takes about 15 to 30 seconds)...")
+                output = cable_diagnostics.run_cable_test(ip, self.username, self.password, interface, secret=enable_secret)
+                filename = core.save_output(ip, f"cable diagnostics {interface}", output)
+                log(f"Wrote {filename}")
+
+                if output.startswith("ERROR"):
+                    log(output.splitlines()[0])
+                    continue
+
+                log(output)
+
+                pairs = cable_diagnostics.parse_tdr(output)
+                summary = cable_diagnostics.summarize_tdr(pairs)
+                log(f"--- Cable check for {interface} on {ip} ---")
+                for pair in pairs:
+                    log(f"{pair['pair']:<8}{pair['length']:<18}{pair['status']}")
+                if summary["cable_ok"]:
+                    log("Result: Cable looks good. All pairs are Normal.")
+                elif not pairs:
+                    log("Result: No pair results found. The port may not support the cable test.")
+                else:
+                    log("Result: Problem found.")
+                    for pair in summary["problem_pairs"]:
+                        log(f"  {pair['pair']} is {pair['status']}: {cable_diagnostics.explain_status(pair['status'])}")
+                log("")
+            self.after(0, lambda: messagebox.showinfo("Done", f"Completed: cable diagnostics on {interface}"))
 
         threading.Thread(target=worker, daemon=True).start()
