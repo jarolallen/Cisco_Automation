@@ -26,6 +26,7 @@ from . import search
 from . import interface_actions
 from . import mac_table
 from . import interface_range_gui
+from . import interface_status
 
 
 class CiscoGUI(tk.Tk):
@@ -134,6 +135,8 @@ class CiscoGUI(tk.Tk):
             command=lambda: self._run_command("show cdp neighbors")
         )
         btn_cdp.pack(side=tk.LEFT, padx=4)
+        btn_int_status = tk.Button(cdp_frame, text="Show Interface Status", command=self._run_interface_status)
+        btn_int_status.pack(side=tk.LEFT, padx=4)
 
         self.progress = scrolledtext.ScrolledText(self, height=20)
 
@@ -507,5 +510,50 @@ class CiscoGUI(tk.Tk):
                     log(f"Ports with more than 1 MAC: {multi}")
                 log("")
             self.after(0, lambda: messagebox.showinfo("Done", "Completed: show mac address-table"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_interface_status(self):
+        """Run "show interfaces status" on each device, save it, and show a summary of the ports."""
+        ips = self._get_device_list()
+        if not ips:
+            return
+        enable_secret = self.enable_entry.get().strip() or None
+
+        def log(msg: str):
+            self.after(0, lambda: self._append(msg))
+
+        def worker():
+            for ip in ips:
+                log(f"{ip} - running: show interfaces status")
+                output = core.run_command_on_device(ip, self.username, self.password, "show interfaces status", secret=enable_secret)
+                filename = core.save_output(ip, "show interfaces status", output)
+                log(f"Wrote {filename}")
+
+                if output.startswith("ERROR"):
+                    log(output.splitlines()[0])
+                    continue
+
+                log(output)
+
+                ports = interface_status.parse_interface_status(output)
+                summary = interface_status.summarize_interface_status(ports)
+                log(f"--- Interface summary for {ip} ---")
+                log(f"Total ports: {summary['total_ports']}")
+                statuses = "   ".join(f"{status}: {count}" for status, count in summary["by_status"].items())
+                log(f"By status:  {statuses}")
+                log(f"Connected ports ({len(summary['connected'])}):")
+                log(f"{'Port':<12}{'Name':<20}{'VLAN':<8}{'Speed':<8}Duplex")
+                for port in summary["connected"]:
+                    log(f"{port['port']:<12}{port['name'] or '-':<20}{port['vlan']:<8}{port['speed']:<8}{port['duplex']}")
+                if summary["problem_ports"]:
+                    log("Problem ports:")
+                    for port in summary["problem_ports"]:
+                        log(f"  {port['port']} ({port['name'] or 'no description'}) is {port['status']}")
+                else:
+                    log("Problem ports: none")
+                log(f"Free ports: {len(summary['free_ports'])}")
+                log("")
+            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show interfaces status"))
 
         threading.Thread(target=worker, daemon=True).start()
