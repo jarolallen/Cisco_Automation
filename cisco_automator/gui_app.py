@@ -114,6 +114,26 @@ class CiscoGUI(tk.Tk):
             command=lambda: interface_range_gui.open_interface_range_dialog(self)
         )
         btn_range.pack(side=tk.LEFT, padx=4)
+        # Show VLANs feature
+        vlan_frame = tk.Frame(self)
+        vlan_frame.pack(fill=tk.X, padx=6, pady=2)
+
+        btn_vlan = tk.Button(
+            vlan_frame,
+            text="Show VLANs",
+            command=lambda: self._run_command("show vlan brief")
+        )
+        btn_vlan.pack(side=tk.LEFT, padx=4)
+        # Show CDP Neighbors
+        cdp_frame = tk.Frame(self)
+        cdp_frame.pack(fill=tk.X, padx=6, pady=2)
+
+        btn_cdp = tk.Button(
+            cdp_frame,
+            text="Show CDP Neighbors",
+            command=lambda: self._run_command("show cdp neighbors")
+        )
+        btn_cdp.pack(side=tk.LEFT, padx=4)
 
         self.progress = scrolledtext.ScrolledText(self, height=20)
 
