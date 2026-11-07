@@ -113,6 +113,16 @@ class CiscoGUI(tk.Tk):
             command=lambda: self._run_command("show vlan brief")
         )
         btn_vlan.pack(side=tk.LEFT, padx=4)
+        # Show CDP Neighbors
+        cdp_frame = tk.Frame(self)
+        cdp_frame.pack(fill=tk.X, padx=6, pady=2)
+
+        btn_cdp = tk.Button(
+            cdp_frame,
+            text="Show CDP Neighbors",
+            command=lambda: self._run_command("show cdp neighbors")
+        )
+        btn_cdp.pack(side=tk.LEFT, padx=4)
 
         self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
