@@ -39,6 +39,15 @@ STATUS_MEANING = {
     "not supported": "This port does not support the cable test",
 }
 
+# Cisco puts a "%" at the start of an error message when it rejects a command, for example:
+# "% Invalid input detected at '^' marker." or "% Incomplete command."
+_CLI_ERROR_MARKERS = ("% Invalid", "% Incomplete", "% Ambiguous", "% Unknown", "% Error", "% Unrecognized")
+
+
+def command_rejected(output: str) -> bool:
+    """Return True if the switch rejected the command (the output contains a Cisco "% ..." error)."""
+    return any(marker in output for marker in _CLI_ERROR_MARKERS)
+
 
 def is_valid_interface(name: str) -> bool:
     """Return True if the text looks like a real switch interface name."""
@@ -80,6 +89,13 @@ def run_cable_test(ip: str, username: str, password: str, interface: str,
             started += conn.send_command_timing("\n")
         elif "yes/no" in started.lower() or "[yes]" in started.lower():
             started += conn.send_command_timing("yes")
+
+        # If the switch rejected the test, stop here. Otherwise "show cable-diagnostics" could still
+        # return an OLD result from a previous test, and we would report a good cable by mistake.
+        if command_rejected(started):
+            conn.disconnect()
+            error_line = next((line.strip() for line in started.splitlines() if line.strip().startswith("%")), started.strip())
+            return f"ERROR: switch rejected the cable test on {interface}: {error_line}"
 
         # On our switch the test takes about 15 to 30 seconds. Wait 15 seconds, then check
         # every 5 seconds until the result is ready, and give up after 60 seconds.

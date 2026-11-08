@@ -3,7 +3,10 @@
 GOOD_CABLE is real output from our Project-LabSwitch (the AP cable on Gi1/0/1).
 BAD_CABLE follows the same format, with problems added to test the error path.
 """
-from cisco_automator.cable_diagnostics import is_valid_interface, parse_tdr, summarize_tdr, explain_status, tdr_finished
+from unittest.mock import Mock, patch
+
+from cisco_automator import cable_diagnostics
+from cisco_automator.cable_diagnostics import is_valid_interface, parse_tdr, summarize_tdr, explain_status, tdr_finished, command_rejected
 
 GOOD_CABLE = """
 TDR test last run on: November 07 21:59:36
@@ -103,3 +106,27 @@ def test_error_text_gives_no_pairs():
     pairs = parse_tdr("ERROR connecting to 192.0.2.1: TCP connection to device failed.")
     assert pairs == []
     assert summarize_tdr(pairs)["cable_ok"] is False
+
+def test_detects_rejected_command():
+    # Cisco error messages start with "%". A normal "test started" message is not an error.
+    assert command_rejected("% Invalid input detected at '^' marker.") is True
+    assert command_rejected("% Incomplete command.") is True
+    assert command_rejected("TDR test started on interface Gi1/0/1") is False
+
+
+def test_rejected_test_does_not_show_old_result():
+    # Found by Francesca: if the switch rejects the TDR test, the show command can still return
+    # an OLD good result. The app must report an error instead of saying the cable looks good.
+    fake_connection = Mock()
+    fake_connection.send_command_timing.return_value = "% Invalid input detected at '^' marker."
+    fake_connection.send_command.return_value = GOOD_CABLE  # old result still on the switch
+
+    with patch.object(cable_diagnostics, "ConnectHandler", return_value=fake_connection):
+        result = cable_diagnostics.run_cable_test("192.0.2.250", "testuser", "testpassword", "Gi1/0/1",
+                                                  first_wait=0, max_wait=0)
+
+    assert result.startswith("ERROR")
+    assert "Invalid input" in result
+    # We stopped before reading the old result, and still closed the SSH session.
+    fake_connection.send_command.assert_not_called()
+    assert fake_connection.disconnect.called
