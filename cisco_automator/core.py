@@ -144,6 +144,7 @@ def run_commands_on_devices(ips: List[str], username: str, password: str, comman
                     fh.write(output)
                 if progress_callback:
                     progress_callback(f"Wrote {filename}")
+                    progress_callback(output)
             except Exception as exc:
                 # If writing fails, log and report via callback but continue
                 LOG.exception("Failed writing output for %s %s", ip, cmd)
