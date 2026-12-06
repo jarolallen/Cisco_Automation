@@ -28,7 +28,7 @@ from . import mac_table
 from . import interface_range_gui
 from . import interface_status
 from . import cable_diagnostics
-
+from .input_validation import is_valid_device_address
 
 class CiscoGUI(tk.Tk):
     def __init__(self, username: str, password: str, enable_secret: str = ""):
@@ -185,15 +185,28 @@ class CiscoGUI(tk.Tk):
     def _get_device_list(self) -> List[str]:
         if self.device_file:
             try:
-                return core.read_device_file(self.device_file)
+                ips = core.read_device_file(self.device_file)
             except Exception as exc:
                 messagebox.showerror("Error", f"Failed to read device file: {exc}")
                 return []
-        ip = self.single_ip.get().strip()
-        if ip:
-            return [ip]
-        messagebox.showwarning("No devices", "Please enter a single IP or choose an IP list file")
-        return []
+        else:
+            ip = self.single_ip.get().strip()
+            if ip:
+                ips = [ip]
+            else:
+                messagebox.showwarning("No devices", "Please enter a single IP or choose an IP list file")
+                return []
+
+        # Reject invalid device addresses before attempting a connection.
+        invalid_ips = [ip for ip in ips if not is_valid_device_address(ip)]
+
+        if invalid_ips:
+            messagebox.showwarning(
+                "Invalid IP Address",
+                f"Invalid device address(es): {', '.join(invalid_ips)}"
+            )
+            return []
+        return ips
 
     def _append(self, text: str):
         self.progress.configure(state=tk.NORMAL)  # the box may be disabled while a command runs
