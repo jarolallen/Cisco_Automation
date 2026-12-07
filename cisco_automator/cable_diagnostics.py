@@ -9,6 +9,8 @@ import re
 import time
 from typing import List, Optional
 
+from . import core
+
 try:
     from netmiko import ConnectHandler
 except Exception:  # keep import error friendly for users without netmiko installed
@@ -109,7 +111,7 @@ def run_cable_test(ip: str, username: str, password: str, interface: str,
         conn.disconnect()
         return result
     except Exception as exc:
-        return f"ERROR connecting to {ip}: {exc}"
+        return core.connection_error_message(ip, exc)
 
 
 def parse_tdr(output: str) -> List[dict]:
