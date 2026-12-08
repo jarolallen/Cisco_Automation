@@ -14,6 +14,7 @@ from cisco_automator.interface_range import (
     filter_interfaces_by_vlan,
     parse_cdp_neighbors_detail,
     filter_interfaces_by_ap_model,
+    validate_vlan_id
 )
 
 
@@ -208,3 +209,32 @@ def test_cdp_summary_or_error_not_mistaken_for_detail():
     ) == []
 
     assert parse_cdp_neighbors_detail("ERROR connecting to switch") == []
+
+
+def test_accepts_valid_vlan_ids():
+    # VLAN IDs within the supported range should be accepted.
+    assert validate_vlan_id("1") == 1
+    assert validate_vlan_id("20") == 20
+    assert validate_vlan_id("4094") == 4094
+
+
+def test_rejects_nonnumeric_vlan_ids():
+    # VLAN IDs containing letters or commands should be rejected.
+    with pytest.raises(ValueError):
+        validate_vlan_id("ABC123")
+    with pytest.raises(ValueError):
+        validate_vlan_id("20; reload")
+
+
+def test_rejects_out_of_range_vlan_ids():
+    # VLAN IDs outside the supported range should be rejected.
+    with pytest.raises(ValueError):
+        validate_vlan_id("0")
+    with pytest.raises(ValueError):
+        validate_vlan_id("5000")
+
+
+def test_rejects_empty_vlan_ids():
+    # Empty VLAN IDs should be rejected.
+    with pytest.raises(ValueError):
+        validate_vlan_id("")
