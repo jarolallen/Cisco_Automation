@@ -1,4 +1,3 @@
-
 """Interface Range Filtering feature.
 
 Converts a list of Cisco switch interfaces into properly formatted
@@ -108,15 +107,26 @@ def parse_interface_status(output):
     return ports
 
 
-def filter_interfaces_by_vlan(ports, vlan):
-    """Return interfaces on a particular access VLAN, excluding trunks."""
-    try:
-        vlan_id = int(str(vlan).strip())
-    except (TypeError, ValueError):
-        raise ValueError("VLAN must be a number between 1 and 4094") from None
+def validate_vlan_id(vlan):
+    """Check that the VLAN ID is within the supported range."""
+    value = str(vlan).strip()
 
+    # VLAN IDs must contain only numbers
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError("VLAN must be a number between 1 and 4094")
+
+    vlan_id = int(value)
+
+    # VLAN IDs must be between 1 and 4094
     if not 1 <= vlan_id <= 4094:
         raise ValueError("VLAN must be a number between 1 and 4094")
+
+    return vlan_id
+
+
+def filter_interfaces_by_vlan(ports, vlan):
+    """Return interfaces on a particular access VLAN, excluding trunks."""
+    vlan_id = validate_vlan_id(vlan)
 
     return [
         port["interface"]
