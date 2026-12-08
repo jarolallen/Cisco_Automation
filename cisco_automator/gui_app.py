@@ -409,6 +409,7 @@ class CiscoGUI(tk.Tk):
                     f"Please enter a valid MAC address: {target}"
                 )
                 return
+
         if not self._start_task():
             return
 
@@ -500,34 +501,6 @@ class CiscoGUI(tk.Tk):
         btn_frame.pack(fill=tk.X, padx=6, pady=6)
         tk.Button(btn_frame, text="Restart Selected", command=lambda: do_action('restart')).pack(side=tk.LEFT, padx=4)
         tk.Button(btn_frame, text="Close", command=lambda: (dlg.grab_release(), dlg.destroy())).pack(side=tk.RIGHT, padx=4)
-
-    def _set_selected_interfaces(self, action: str):
-        # action is 'restart'
-        sel = list(self.results_listbox.curselection())
-        if not sel:
-            messagebox.showwarning("No selection", "Please select one or more interfaces in the results list.")
-            return
-
-        if not self._start_task():
-            return
-
-        def progress_cb(msg: str):
-            self.after(0, lambda: self._append(msg))
-
-        def worker():
-            errors = []
-            for idx in sel:
-                entry = self.search_results[idx]
-                dev = entry['device']
-                iface = entry['interface']
-                progress_cb(f"{action} on {dev} {iface}")
-                out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
-                progress_cb(out)
-                if out.startswith("ERROR"):
-                    errors.append(out.splitlines()[0])
-            self.after(0, lambda: self._show_operation_result(f"Action '{action}' applied to selected interfaces.", errors))
-
-        self._run_in_background(worker)
 
     def _run_mac_table(self):
         """Run "show mac address-table" on each device, save it, and show the output organized by interface."""
