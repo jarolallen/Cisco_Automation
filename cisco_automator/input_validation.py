@@ -30,3 +30,17 @@ def is_valid_device_address(address):
     hostname_pattern = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 
     return all(re.fullmatch(hostname_pattern, label) for label in labels)
+
+
+def is_valid_mac_address(address):
+    # Accept common MAC address formats
+    address = address.strip()
+
+    patterns = [
+        r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}",
+        r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}",
+        r"(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}",
+        r"[0-9A-Fa-f]{12}",
+    ]
+
+    return any(re.fullmatch(pattern, address) for pattern in patterns)

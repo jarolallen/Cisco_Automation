@@ -28,7 +28,7 @@ from . import mac_table
 from . import interface_range_gui
 from . import interface_status
 from . import cable_diagnostics
-from .input_validation import is_valid_device_address
+from .input_validation import is_valid_device_address, is_valid_mac_address
 
 class CiscoGUI(tk.Tk):
     def __init__(self, username: str, password: str, enable_secret: str = ""):
@@ -392,6 +392,23 @@ class CiscoGUI(tk.Tk):
         targets = self._read_targets()
         if not targets:
             return
+
+        # Reject incomplete MAC addresses before starting a search
+        for target in targets:
+            mac_format = (
+                ":" in target
+                or (target.count(".") in (1, 2)
+                    and all(c in "0123456789abcdefABCDEF." for c in target))
+                or (target.count("-") >= 2
+                    and all(c in "0123456789abcdefABCDEF-" for c in target))
+            )
+
+            if mac_format and not is_valid_mac_address(target):
+                messagebox.showwarning(
+                    "Invalid MAC Address",
+                    f"Please enter a valid MAC address: {target}"
+                )
+                return
 
         if not self._start_task():
             return
