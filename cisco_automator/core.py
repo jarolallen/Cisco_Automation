@@ -23,6 +23,7 @@ import time
 import logging
 import re
 from typing import List
+from .input_validation import is_valid_device_address
 
 try:
     from netmiko import ConnectHandler
@@ -81,6 +82,10 @@ def run_command_on_device(ip: str, username: str, password: str, command: str, d
     describes the failure. This design keeps the caller simple and allows
     the UI to display errors inline.
     """
+    # Reject invalid device addresses before opening an SSH connection.
+    if not is_valid_device_address(ip):
+        return f"ERROR: Invalid device address: {ip}"
+
     if ConnectHandler is None:
         return "ERROR: netmiko not installed"
 
