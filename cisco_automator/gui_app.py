@@ -44,6 +44,11 @@ class CiscoGUI(tk.Tk):
         self.target_file = None
         self.search_results = []
 
+        # True while a task is running, so extra clicks don't start the same task again.
+        self._busy = False
+        # Set when the user clicks Abort, so a running cable test can stop early.
+        self._cancel = threading.Event()
+
         # Construct UI elements
         self._build()
 
@@ -147,6 +152,9 @@ class CiscoGUI(tk.Tk):
         self.cable_entry.pack(side=tk.LEFT, padx=4)
         btn_cable = tk.Button(cable_frame, text="Cable Diagnostics", command=self._run_cable_diag)
         btn_cable.pack(side=tk.LEFT, padx=4)
+        # Abort stops a running cable test. It's greyed out until a test starts.
+        self.btn_abort = tk.Button(cable_frame, text="Abort", state=tk.DISABLED, command=self._abort_task)
+        self.btn_abort.pack(side=tk.LEFT, padx=4)
 
         self.progress = scrolledtext.ScrolledText(self, height=20)
         self.progress.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
@@ -213,42 +221,85 @@ class CiscoGUI(tk.Tk):
         self.progress.insert(tk.END, text + "\n")
         self.progress.see(tk.END)
 
+    def _set_buttons_state(self, state, widget=None):
+        """Enable or disable every button and text box in the window, including those inside frames and dialogs.
+
+        The Abort button is skipped, because it needs to stay clickable while a task runs.
+        """
+        # The buttons sit inside frames, so we walk through every widget, not just the top-level ones.
+        widget = widget or self
+        for child in widget.winfo_children():
+            if child is getattr(self, "btn_abort", None):
+                continue
+            if isinstance(child, (tk.Button, tk.Entry, tk.Menubutton)):
+                try:
+                    child.configure(state=state)
+                except tk.TclError:
+                    pass
+            self._set_buttons_state(state, child)
+
+    def _start_task(self) -> bool:
+        """Mark the app as busy and grey out the buttons. Returns False if a task is already running."""
+        if self._busy:
+            self._append("A task is already running. Please wait for it to finish.")
+            return False
+        self._busy = True
+        self._set_buttons_state(tk.DISABLED)
+        return True
+
+    def _finish_task(self):
+        """Mark the app as not busy and turn the buttons back on."""
+        self._busy = False
+        self._set_buttons_state(tk.NORMAL)
+        # The Abort button is only clickable while a cable test is running.
+        if getattr(self, "btn_abort", None) is not None:
+            self.btn_abort.configure(state=tk.DISABLED)
+
+    def _run_in_background(self, worker):
+        """Run a task in a background thread, and always re-enable the buttons when it ends (even after an error)."""
+        def run():
+            try:
+                worker()
+            finally:
+                self.after(0, self._finish_task)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _abort_task(self):
+        """Ask the running cable test to stop. It stops within about a second once it's connected."""
+        if self._busy and not self._cancel.is_set():
+            self._cancel.set()
+            self.btn_abort.configure(state=tk.DISABLED)
+            self._append("Aborting... the cable test will stop in a moment.")
+
+    def _show_operation_result(self, success_message: str, errors: List[str]):
+        if errors:
+            messagebox.showerror("Error", "\n".join(dict.fromkeys(errors)))
+        else:
+            messagebox.showinfo("Done", success_message)
+
     def _run_command(self, command: str):
         ips = self._get_device_list()
         if not ips:
             return
 
-        # Disable UI while the worker thread runs to prevent conflicting
-        # operations. We attempt to set the 'state' property on children but
-        # guard against widgets that do not support it.
-        for child in self.winfo_children():
-            try:
-                child.configure(state=tk.DISABLED)
-            except tk.TclError:
-                # some widgets (Frame, Label) do not support 'state' option
-                pass
+        if not self._start_task():
+            return
+
+        errors = []
 
         def progress_cb(msg: str):
             # called from worker thread; marshal to main thread
+            if msg.startswith("ERROR"):
+                errors.append(msg.splitlines()[0])
             self.after(0, lambda: self._append(msg))
 
         def worker():
-            try:
-                enable_secret = self.enable_entry.get().strip() or None
-                core.run_commands_on_devices(ips, self.username, self.password, [command], output_dir="outputs", progress_callback=progress_cb, enable_secret=enable_secret)
-                self.after(0, lambda: messagebox.showinfo("Done", f"Completed command: {command}"))
-            finally:
-                # re-enable UI
-                def reenable():
-                    for child in self.winfo_children():
-                        try:
-                            child.configure(state=tk.NORMAL)
-                        except tk.TclError:
-                            pass
-                self.after(0, reenable)
+            enable_secret = self.enable_entry.get().strip() or None
+            core.run_commands_on_devices(ips, self.username, self.password, [command], output_dir="outputs", progress_callback=progress_cb, enable_secret=enable_secret)
+            self.after(0, lambda: self._show_operation_result(f"Completed command: {command}", errors))
 
-        t = threading.Thread(target=worker, daemon=True)
-        t.start()
+        self._run_in_background(worker)
 
     def _run_power_inline(self):
         """Run show power inline on each device and display PoE port details."""
@@ -257,10 +308,14 @@ class CiscoGUI(tk.Tk):
             return
         enable_secret = self.enable_entry.get().strip() or None
 
+        if not self._start_task():
+            return
+
         def log(msg: str):
             self.after(0, lambda: self._append(msg))
 
         def worker():
+            errors = []
             for ip in ips:
                 log(f"{ip} - running: show power inline")
                 output = core.run_command_on_device(ip, self.username, self.password, "show power inline", secret=enable_secret)
@@ -268,7 +323,9 @@ class CiscoGUI(tk.Tk):
                 log(f"Wrote {filename}")
 
                 if output.startswith("ERROR"):
-                    log(output.splitlines()[0])
+                    error = output.splitlines()[0]
+                    errors.append(error)
+                    log(error)
                     continue
 
                 log(output)
@@ -281,9 +338,9 @@ class CiscoGUI(tk.Tk):
                 if problems:
                     log(f"Problem ports: {', '.join(problems)}")
                 log("")
-            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show power inline"))
+            self.after(0, lambda: self._show_operation_result("Completed: show power inline", errors))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._run_in_background(worker)
 
     def _set_selected_interfaces(self, action: str):
         # action is 'shutdown' or 'no shutdown'
@@ -292,37 +349,26 @@ class CiscoGUI(tk.Tk):
             messagebox.showwarning("No selection", "Please select one or more interfaces in the results list.")
             return
 
-        # disable UI while searching
-        for child in self.winfo_children():
-            try:
-                child.configure(state=tk.DISABLED)
-            except tk.TclError:
-                pass
+        if not self._start_task():
+            return
 
         def progress_cb(msg: str):
             self.after(0, lambda: self._append(msg))
 
         def worker():
-            try:
-                for idx in sel:
-                    entry = self.search_results[idx]
-                    dev = entry['device']
-                    iface = entry['interface']
-                    progress_cb(f"{action} on {dev} {iface}")
-                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
-                    progress_cb(out)
-                self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
-            finally:
-                def reenable():
-                    for child in self.winfo_children():
-                        try:
-                            child.configure(state=tk.NORMAL)
-                        except tk.TclError:
-                            pass
-                self.after(0, reenable)
+            errors = []
+            for idx in sel:
+                entry = self.search_results[idx]
+                dev = entry['device']
+                iface = entry['interface']
+                progress_cb(f"{action} on {dev} {iface}")
+                out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
+                progress_cb(out)
+                if out.startswith("ERROR"):
+                    errors.append(out.splitlines()[0])
+            self.after(0, lambda: self._show_operation_result(f"Action '{action}' applied to selected interfaces.", errors))
 
-        t = threading.Thread(target=worker, daemon=True)
-        t.start()
+        self._run_in_background(worker)
 
     def _read_targets(self) -> List[str]:
         if self.target_file:
@@ -363,12 +409,8 @@ class CiscoGUI(tk.Tk):
                     f"Please enter a valid MAC address: {target}"
                 )
                 return
-        # disable UI while applying the action to the selected interfaces
-        for child in self.winfo_children():
-            try:
-                child.configure(state=tk.DISABLED)
-            except tk.TclError:
-                pass
+        if not self._start_task():
+            return
 
         self.results_listbox.delete(0, tk.END)
         self.search_results = []
@@ -377,37 +419,27 @@ class CiscoGUI(tk.Tk):
             self.after(0, lambda: self._append(msg))
 
         def worker():
-            try:
-                matches = search.find_interfaces(ips, self.username, self.password, targets, secret=self.enable_entry.get().strip() or None, progress_callback=progress_cb)
-                # update listbox
-                def update_ui():
-                    for m in matches:
-                        label = f"{m['device']} - {m['interface']} (target: {m['target']})"
-                        self.results_listbox.insert(tk.END, label)
-                        self.search_results.append(m)
-                    if not matches:
-                        messagebox.showinfo("No matches", "No interfaces found for the supplied targets.")
-                    else:
-                        # Automatically present a dialog so the user can select
-                        # found interfaces and apply actions. This makes the
-                        # workflow clearer than expecting the user to find the
-                        # small results list in the main window.
-                        try:
-                            self._open_results_dialog(matches)
-                        except Exception:
-                            pass
-                self.after(0, update_ui)
-            finally:
-                def reenable():
-                    for child in self.winfo_children():
-                        try:
-                            child.configure(state=tk.NORMAL)
-                        except tk.TclError:
-                            pass
-                self.after(0, reenable)
+            matches = search.find_interfaces(ips, self.username, self.password, targets, secret=self.enable_entry.get().strip() or None, progress_callback=progress_cb)
+            # update listbox
+            def update_ui():
+                for m in matches:
+                    label = f"{m['device']} - {m['interface']} (target: {m['target']})"
+                    self.results_listbox.insert(tk.END, label)
+                    self.search_results.append(m)
+                if not matches:
+                    messagebox.showinfo("No matches", "No interfaces found for the supplied targets.")
+                else:
+                    # Automatically present a dialog so the user can select
+                    # found interfaces and apply actions. This makes the
+                    # workflow clearer than expecting the user to find the
+                    # small results list in the main window.
+                    try:
+                        self._open_results_dialog(matches)
+                    except Exception:
+                        pass
+            self.after(0, update_ui)
 
-        t = threading.Thread(target=worker, daemon=True)
-        t.start()
+        self._run_in_background(worker)
 
     def _open_results_dialog(self, matches):
         """Open a modal dialog listing matches with multi-select and action buttons.
@@ -435,17 +467,15 @@ class CiscoGUI(tk.Tk):
                 messagebox.showwarning("No selection", "Please select one or more interfaces to operate on.")
                 return
 
-            # Disable dialog while working
-            for w in (dlg,):
-                try:
-                    w.configure(state=tk.DISABLED)
-                except Exception:
-                    pass
+            # Grey out the buttons (including this dialog's) while the restart runs.
+            if not self._start_task():
+                return
 
             def progress_cb(msg: str):
                 self.after(0, lambda: self._append(msg))
 
             def worker_action():
+                errors = []
                 try:
                     for idx in sel:
                         entry = matches[idx]
@@ -454,7 +484,9 @@ class CiscoGUI(tk.Tk):
                         progress_cb(f"{action} on {dev} {iface}")
                         out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
                         progress_cb(out)
-                    self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
+                        if out.startswith("ERROR"):
+                            errors.append(out.splitlines()[0])
+                    self.after(0, lambda: self._show_operation_result(f"Action '{action}' applied to selected interfaces.", errors))
                 finally:
                     try:
                         dlg.grab_release()
@@ -462,8 +494,7 @@ class CiscoGUI(tk.Tk):
                     except Exception:
                         pass
 
-            t = threading.Thread(target=worker_action, daemon=True)
-            t.start()
+            self._run_in_background(worker_action)
 
         btn_frame = tk.Frame(dlg)
         btn_frame.pack(fill=tk.X, padx=6, pady=6)
@@ -477,37 +508,27 @@ class CiscoGUI(tk.Tk):
             messagebox.showwarning("No selection", "Please select one or more interfaces in the results list.")
             return
 
-        # disable UI
-        for child in self.winfo_children():
-            try:
-                child.configure(state=tk.DISABLED)
-            except tk.TclError:
-                pass
+        if not self._start_task():
+            return
 
         def progress_cb(msg: str):
             self.after(0, lambda: self._append(msg))
 
         def worker():
-            try:
-                for idx in sel:
-                    entry = self.search_results[idx]
-                    dev = entry['device']
-                    iface = entry['interface']
-                    progress_cb(f"{action} on {dev} {iface}")
-                    out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
-                    progress_cb(out)
-                self.after(0, lambda: messagebox.showinfo("Done", f"Action '{action}' applied to selected interfaces."))
-            finally:
-                def reenable():
-                    for child in self.winfo_children():
-                        try:
-                            child.configure(state=tk.NORMAL)
-                        except tk.TclError:
-                            pass
-                self.after(0, reenable)
+            errors = []
+            for idx in sel:
+                entry = self.search_results[idx]
+                dev = entry['device']
+                iface = entry['interface']
+                progress_cb(f"{action} on {dev} {iface}")
+                out = interface_actions.set_interface_state(dev, self.username, self.password, iface, action='no shutdown', secret=self.enable_entry.get().strip() or None)
+                progress_cb(out)
+                if out.startswith("ERROR"):
+                    errors.append(out.splitlines()[0])
+            self.after(0, lambda: self._show_operation_result(f"Action '{action}' applied to selected interfaces.", errors))
 
-        t = threading.Thread(target=worker, daemon=True)
-        t.start()
+        self._run_in_background(worker)
+
     def _run_mac_table(self):
         """Run "show mac address-table" on each device, save it, and show the output organized by interface."""
         ips = self._get_device_list()
@@ -515,10 +536,14 @@ class CiscoGUI(tk.Tk):
             return
         enable_secret = self.enable_entry.get().strip() or None
 
+        if not self._start_task():
+            return
+
         def log(msg: str):
             self.after(0, lambda: self._append(msg))
 
         def worker():
+            errors = []
             for ip in ips:
                 log(f"{ip} - running: show mac address-table")
                 output = core.run_command_on_device(ip, self.username, self.password, "show mac address-table", secret=enable_secret)
@@ -526,7 +551,9 @@ class CiscoGUI(tk.Tk):
                 log(f"Wrote {filename}")
 
                 if output.startswith("ERROR"):
-                    log(output.splitlines()[0])
+                    error = output.splitlines()[0]
+                    errors.append(error)
+                    log(error)
                     continue
 
                 log(output)
@@ -547,9 +574,9 @@ class CiscoGUI(tk.Tk):
                     multi = ", ".join(f"{port} ({count})" for port, count in summary["multi_mac_ports"].items())
                     log(f"Ports with more than 1 MAC: {multi}")
                 log("")
-            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show mac address-table"))
+            self.after(0, lambda: self._show_operation_result("Completed: show mac address-table", errors))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._run_in_background(worker)
 
 
     def _run_interface_status(self):
@@ -559,10 +586,14 @@ class CiscoGUI(tk.Tk):
             return
         enable_secret = self.enable_entry.get().strip() or None
 
+        if not self._start_task():
+            return
+
         def log(msg: str):
             self.after(0, lambda: self._append(msg))
 
         def worker():
+            errors = []
             for ip in ips:
                 log(f"{ip} - running: show interfaces status")
                 output = core.run_command_on_device(ip, self.username, self.password, "show interfaces status", secret=enable_secret)
@@ -570,7 +601,9 @@ class CiscoGUI(tk.Tk):
                 log(f"Wrote {filename}")
 
                 if output.startswith("ERROR"):
-                    log(output.splitlines()[0])
+                    error = output.splitlines()[0]
+                    errors.append(error)
+                    log(error)
                     continue
 
                 log(output)
@@ -593,9 +626,9 @@ class CiscoGUI(tk.Tk):
                     log("Problem ports: none")
                 log(f"Free ports: {len(summary['free_ports'])}")
                 log("")
-            self.after(0, lambda: messagebox.showinfo("Done", "Completed: show interfaces status"))
+            self.after(0, lambda: self._show_operation_result("Completed: show interfaces status", errors))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._run_in_background(worker)
 
     def _run_cable_diag(self):
         """Run a TDR cable test on one interface and show which pairs are good or bad."""
@@ -608,18 +641,33 @@ class CiscoGUI(tk.Tk):
             return
         enable_secret = self.enable_entry.get().strip() or None
 
+        if not self._start_task():
+            return
+        # Turn on the Abort button for this test.
+        self._cancel.clear()
+        self.btn_abort.configure(state=tk.NORMAL)
+
         def log(msg: str):
             self.after(0, lambda: self._append(msg))
 
         def worker():
+            errors = []
             for ip in ips:
-                log(f"{ip} - running cable test on {interface} (takes about 15 to 30 seconds)...")
-                output = cable_diagnostics.run_cable_test(ip, self.username, self.password, interface, secret=enable_secret)
+                log(f"{ip} - running cable test on {interface} (takes about 15 to 30 seconds, click Abort to stop)...")
+                output = cable_diagnostics.run_cable_test(ip, self.username, self.password, interface,
+                                                          secret=enable_secret, cancel=self._cancel)
+                if output == cable_diagnostics.ABORTED:
+                    log(f"Cable test on {interface} ({ip}) was aborted.")
+                    log("")
+                    self.after(0, lambda: messagebox.showinfo("Aborted", f"Cable diagnostics on {interface} was aborted."))
+                    return
                 filename = core.save_output(ip, f"cable diagnostics {interface}", output)
                 log(f"Wrote {filename}")
 
                 if output.startswith("ERROR"):
-                    log(output.splitlines()[0])
+                    error = output.splitlines()[0]
+                    errors.append(error)
+                    log(error)
                     continue
 
                 log(output)
@@ -638,6 +686,6 @@ class CiscoGUI(tk.Tk):
                     for pair in summary["problem_pairs"]:
                         log(f"  {pair['pair']} is {pair['status']}: {cable_diagnostics.explain_status(pair['status'])}")
                 log("")
-            self.after(0, lambda: messagebox.showinfo("Done", f"Completed: cable diagnostics on {interface}"))
+            self.after(0, lambda: self._show_operation_result(f"Completed: cable diagnostics on {interface}", errors))
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._run_in_background(worker)

@@ -27,10 +27,21 @@ from .input_validation import is_valid_device_address
 
 try:
     from netmiko import ConnectHandler
+    from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
 except Exception:  # keep import error friendly for users without netmiko installed
     ConnectHandler = None
+    NetmikoAuthenticationException = ()
+    NetmikoTimeoutException = ()
 
 LOG = logging.getLogger(__name__)
+
+
+def connection_error_message(ip: str, exc: Exception) -> str:
+    if isinstance(exc, NetmikoTimeoutException):
+        return "ERROR: Connection to device timed out."
+    if isinstance(exc, NetmikoAuthenticationException):
+        return "ERROR: Authentication to device failed."
+    return f"ERROR connecting to {ip}: {exc}"
 
 
 def read_device_file(path: str) -> List[str]:
@@ -109,7 +120,7 @@ def run_command_on_device(ip: str, username: str, password: str, command: str, d
         return output
     except Exception as exc:
         LOG.exception("Error connecting to %s", ip)
-        return f"ERROR connecting to {ip}: {exc}"
+        return connection_error_message(ip, exc)
 
 
 def run_commands_on_devices(ips: List[str], username: str, password: str, commands: List[str], output_dir: str = "outputs", progress_callback=None, enable_secret: str = None) -> None:

@@ -130,3 +130,39 @@ def test_rejected_test_does_not_show_old_result():
     # We stopped before reading the old result, and still closed the SSH session.
     fake_connection.send_command.assert_not_called()
     assert fake_connection.disconnect.called
+
+def test_abort_stops_cable_test():
+    # If the user clicks Abort during the 15 second wait, the test stops, closes the SSH session,
+    # and does not read or show any result.
+    import threading
+    fake_connection = Mock()
+    fake_connection.send_command_timing.return_value = "TDR test started on interface Gi1/0/1"
+    fake_connection.send_command.return_value = GOOD_CABLE
+    cancel = threading.Event()
+    cancel.set()  # Abort already clicked
+
+    with patch.object(cable_diagnostics, "ConnectHandler", return_value=fake_connection):
+        result = cable_diagnostics.run_cable_test("192.0.2.250", "testuser", "testpassword", "Gi1/0/1",
+                                                  cancel=cancel)
+
+    assert result == cable_diagnostics.ABORTED
+    fake_connection.send_command.assert_not_called()
+    assert fake_connection.disconnect.called
+
+
+def test_abort_during_wait_returns_quickly():
+    # Clicking Abort partway through the wait should stop the test in well under the 15 second wait.
+    import threading
+    import time
+    fake_connection = Mock()
+    fake_connection.send_command_timing.return_value = "TDR test started on interface Gi1/0/1"
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()  # user clicks Abort after 0.2 seconds
+
+    start = time.time()
+    with patch.object(cable_diagnostics, "ConnectHandler", return_value=fake_connection):
+        result = cable_diagnostics.run_cable_test("192.0.2.250", "testuser", "testpassword", "Gi1/0/1",
+                                                  cancel=cancel)
+
+    assert result == cable_diagnostics.ABORTED
+    assert time.time() - start < 2

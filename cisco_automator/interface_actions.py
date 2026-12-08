@@ -84,4 +84,4 @@ def set_interface_state(device_ip: str, username: str, password: str, interface:
     except Exception as exc:
         # Return an error string rather than raising so UI code can display
         # it directly and continue processing other interfaces.
-        return f"ERROR connecting to {device_ip}: {exc}"
+        return core.connection_error_message(device_ip, exc)
