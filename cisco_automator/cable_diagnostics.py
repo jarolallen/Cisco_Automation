@@ -66,10 +66,27 @@ def tdr_finished(output: str) -> bool:
     return all(not p["status"].lower().startswith("not completed") for p in pairs)
 
 
+# Returned when the user clicks Abort, so the GUI knows the test was stopped on purpose.
+ABORTED = "ABORTED"
+
+
+def _wait(seconds: float, cancel=None) -> bool:
+    """Wait for a number of seconds, but stop right away if Abort is clicked. Returns True if aborted."""
+    if cancel is None:
+        time.sleep(seconds)
+        return False
+    # cancel.wait() returns early as soon as the Abort button sets the event.
+    return cancel.wait(timeout=seconds)
+
+
 def run_cable_test(ip: str, username: str, password: str, interface: str,
                    secret: Optional[str] = None, first_wait: int = 15, check_every: int = 5,
-                   max_wait: int = 60, device_type: str = "cisco_ios") -> str:
-    """Start the TDR test on one interface, wait for it to finish, and return the result text."""
+                   max_wait: int = 60, device_type: str = "cisco_ios", cancel=None) -> str:
+    """Start the TDR test on one interface, wait for it to finish, and return the result text.
+
+    cancel is an optional threading.Event. If the user clicks Abort, the wait stops right away,
+    the SSH session is closed, and ABORTED is returned instead of a result.
+    """
     if ConnectHandler is None:
         return "ERROR: netmiko not installed"
     if not is_valid_interface(interface):
@@ -84,6 +101,11 @@ def run_cable_test(ip: str, username: str, password: str, interface: str,
         # The test command needs privileged mode (Switch#), so go into enable if we have a secret.
         if secret:
             conn.enable()
+
+        # If Abort was clicked while we were still connecting, stop before starting the test.
+        if cancel is not None and cancel.is_set():
+            conn.disconnect()
+            return ABORTED
 
         # Start the test. Some switches ask us to confirm first, so answer the prompt if it shows up.
         started = conn.send_command_timing(f"test cable-diagnostics tdr interface {interface}")
@@ -101,11 +123,16 @@ def run_cable_test(ip: str, username: str, password: str, interface: str,
 
         # On our switch the test takes about 15 to 30 seconds. Wait 15 seconds, then check
         # every 5 seconds until the result is ready, and give up after 60 seconds.
-        time.sleep(first_wait)
+        # If the user clicks Abort during any wait, close the session and stop.
+        if _wait(first_wait, cancel):
+            conn.disconnect()
+            return ABORTED
         waited = first_wait
         result = conn.send_command(f"show cable-diagnostics tdr interface {interface}")
         while not tdr_finished(result) and waited < max_wait:
-            time.sleep(check_every)
+            if _wait(check_every, cancel):
+                conn.disconnect()
+                return ABORTED
             waited += check_every
             result = conn.send_command(f"show cable-diagnostics tdr interface {interface}")
         conn.disconnect()

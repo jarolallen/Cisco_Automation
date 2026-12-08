@@ -1,6 +1,5 @@
 
 """GUI for generating Cisco interface range commands without executing them."""
-import threading
 import tkinter as tk
 from tkinter import messagebox
 
@@ -97,7 +96,10 @@ def open_interface_range_dialog(app):
             return
 
         secret = app.enable_entry.get().strip() or None
-        generate_button.configure(state=tk.DISABLED)
+
+        # Grey out all buttons while this runs, so the task can't be started twice.
+        if not app._start_task():
+            return
         app._append(f"Generating interface ranges using {mode}: {value}")
 
         def worker():
@@ -137,13 +139,7 @@ def open_interface_range_dialog(app):
 
                 app.after(0, lambda text=result: app._append(text))
 
-            def finish():
-                if generate_button.winfo_exists():
-                    generate_button.configure(state=tk.NORMAL)
-
-            app.after(0, finish)
-
-        threading.Thread(target=worker, daemon=True).start()
+        app._run_in_background(worker)
 
     generate_button = tk.Button(
         dialog,
