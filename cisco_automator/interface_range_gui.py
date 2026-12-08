@@ -78,6 +78,15 @@ def open_interface_range_dialog(app):
                 "Missing filter", "Enter a filter value.", parent=dialog
             )
             return
+        # Reject invalid VLAN IDs before attempting an SSH connection
+        if mode == "VLAN":
+            try:
+                interface_range.validate_vlan_id(value)
+            except ValueError as exc:
+                messagebox.showwarning(
+                    "Invalid VLAN", str(exc), parent=dialog
+                )
+                return
 
         try:
             max_ranges = int(max_entry.get())

@@ -28,7 +28,9 @@ from typing import List, Dict
 from . import core
 
 
-MAC_RE = re.compile(r"([0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}|[0-9A-Fa-f]{12}|[0-9A-Fa-f:]{17})")
+MAC_RE = re.compile(
+    r"([0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}|[0-9A-Fa-f]{12}|(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})"
+)
 IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
 
